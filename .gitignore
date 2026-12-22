@@ -4,3 +4,9 @@ __pycache__/
 *$py.class
 node_modules/
 test-results/
+package.json
+package-lock.json
+playwright-report/
+blob-report/
+playwright/.cache/
+playwright/.auth/

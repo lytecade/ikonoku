@@ -9,8 +9,14 @@
   // ---- Polyfill: roundRect ----
   if (!CanvasRenderingContext2D.prototype.roundRect) {
     CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) {
+      if (w <= 0 || h <= 0) return this;
       if (typeof r === "number") r = [r, r, r, r];
-      var rtl = r[0] || 0, rtr = r[1] || 0, rbr = r[2] || 0, rbl = r[3] || 0;
+      else if (!r) r = [0, 0, 0, 0];
+      var maxR = Math.min(w, h) / 2;
+      var rtl = clamp(r[0] || 0, 0, maxR);
+      var rtr = clamp(r[1] || 0, 0, maxR);
+      var rbr = clamp(r[2] || 0, 0, maxR);
+      var rbl = clamp(r[3] || 0, 0, maxR);
       this.moveTo(x + rtl, y);
       this.lineTo(x + w - rtr, y);
       this.quadraticCurveTo(x + w, y, x + w, y + rtr);
@@ -69,6 +75,7 @@
   var HOLD_VISUAL_DELAY = 120;
   var FLASH_DURATION = 520;
   var CLEAR_EFFECT_DURATION = 380;
+  var WIN_INPUT_GRACE_MS = 400;
 
   // ---- Difficulty Config ----
   var DIFF_CONFIG = {
@@ -80,6 +87,324 @@
   var DIFF_LABELS = ["EASY", "MEDIUM", "HARD"];
   var DIFF_DESCS  = ["~51 clues shown", "~36 clues shown", "~26 clues shown"];
   var DIFF_COLORS = [COLORS.lime, COLORS.orange, COLORS.crimson];
+
+  // ---- Web Audio SFX Engine (Pure Procedural, C-Major Pentatonic) ----
+  var sfx = (function () {
+    var MUTE_KEY = "ikonoku_muted";
+    var COLOR_NOTES = [
+      523.25, // 1 C5
+      587.33, // 2 D5
+      659.25, // 3 E5
+      783.99, // 4 G5
+      880.00, // 5 A5
+      1046.50, // 6 C6
+      1174.66, // 7 D6
+      1318.51, // 8 E6
+      1567.98, // 9 G6
+    ];
+
+    var audioCtx = null;
+    var masterGain = null;
+    var compressor = null;
+    var noiseBuffer = null;
+    var unlocked = false;
+    var muted = false;
+    var lastEvent = null;
+    var eventCounts = {};
+
+    try {
+      muted = window.localStorage && window.localStorage.getItem(MUTE_KEY) === "1";
+    } catch (_) {
+      muted = false;
+    }
+
+    function saveMute() {
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
+        }
+      } catch (_) {}
+    }
+
+    function record(name) {
+      lastEvent = name;
+      eventCounts[name] = (eventCounts[name] || 0) + 1;
+    }
+
+    function ensureContext() {
+      if (audioCtx) return audioCtx;
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try {
+        audioCtx = new AC();
+        compressor = audioCtx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-16, audioCtx.currentTime);
+        compressor.knee.setValueAtTime(18, audioCtx.currentTime);
+        compressor.ratio.setValueAtTime(6, audioCtx.currentTime);
+        compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+        compressor.release.setValueAtTime(0.12, audioCtx.currentTime);
+
+        masterGain = audioCtx.createGain();
+        masterGain.gain.setValueAtTime(muted ? 0 : 0.45, audioCtx.currentTime);
+
+        masterGain.connect(compressor);
+        compressor.connect(audioCtx.destination);
+
+        // Reusable short white-noise buffer
+        var sampleCount = Math.floor(audioCtx.sampleRate * 0.25);
+        noiseBuffer = audioCtx.createBuffer(1, sampleCount, audioCtx.sampleRate);
+        var data = noiseBuffer.getChannelData(0);
+        for (var i = 0; i < sampleCount; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+      } catch (_) {
+        audioCtx = null;
+        return null;
+      }
+      return audioCtx;
+    }
+
+    function canPlay() {
+      if (muted) return false;
+      var ac = ensureContext();
+      if (!ac) return false;
+      if (ac.state === "suspended") {
+        try { ac.resume(); } catch (_) {}
+      }
+      return ac.state === "running";
+    }
+
+    function playTone(opts) {
+      if (!canPlay()) return;
+      var ac = audioCtx;
+      var t0 = ac.currentTime + (opts.delay || 0);
+      var dur = opts.dur || 0.1;
+      var osc = ac.createOscillator();
+      var gain = ac.createGain();
+      osc.type = opts.type || "triangle";
+      osc.frequency.setValueAtTime(opts.freq, t0);
+      if (opts.freqEnd) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.freqEnd), t0 + dur);
+      }
+      var peak = opts.gain || 0.2;
+      var attack = Math.min(opts.attack || 0.006, dur * 0.4);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(peak, t0 + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(gain);
+      gain.connect(masterGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+
+    function playNoise(opts) {
+      if (!canPlay() || !noiseBuffer) return;
+      var ac = audioCtx;
+      var t0 = ac.currentTime + (opts.delay || 0);
+      var dur = Math.min(opts.dur || 0.08, 0.24);
+      var src = ac.createBufferSource();
+      src.buffer = noiseBuffer;
+      var filter = ac.createBiquadFilter();
+      filter.type = opts.filterType || "bandpass";
+      filter.frequency.setValueAtTime(opts.freq || 1200, t0);
+      filter.Q.setValueAtTime(opts.q || 1.5, t0);
+      var gain = ac.createGain();
+      gain.gain.setValueAtTime(opts.gain || 0.08, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(masterGain);
+      src.start(t0);
+      src.stop(t0 + dur + 0.01);
+    }
+
+    function unlock() {
+      var ac = ensureContext();
+      if (!ac) return false;
+      if (ac.state === "suspended") {
+        try { ac.resume(); } catch (_) {}
+      }
+      if (!unlocked) {
+        unlocked = true;
+        // Silent tick to unlock iOS/Safari audio pipeline
+        try {
+          var buf = ac.createBuffer(1, 1, 22050);
+          var src = ac.createBufferSource();
+          src.buffer = buf;
+          src.connect(ac.destination);
+          src.start(0);
+        } catch (_) {}
+      }
+      return true;
+    }
+
+    function toggleMute() {
+      muted = !muted;
+      saveMute();
+      if (masterGain && audioCtx) {
+        masterGain.gain.setTargetAtTime(muted ? 0 : 0.45, audioCtx.currentTime, 0.015);
+      }
+      playMuteToggle();
+      return muted;
+    }
+
+    function playUiStart() {
+      record("uiStart");
+      playTone({ type: "triangle", freq: 392.00, dur: 0.08, gain: 0.18 });
+      playTone({ type: "triangle", freq: 523.25, delay: 0.055, dur: 0.11, gain: 0.2 });
+      playTone({ type: "sine", freq: 783.99, delay: 0.11, dur: 0.16, gain: 0.18 });
+    }
+
+    function playUiNav() {
+      record("uiNav");
+      playTone({ type: "triangle", freq: 620, freqEnd: 740, dur: 0.055, gain: 0.11 });
+    }
+
+    function playGameStart() {
+      record("gameStart");
+      playTone({ type: "triangle", freq: 261.63, dur: 0.09, gain: 0.18 });
+      playTone({ type: "triangle", freq: 329.63, delay: 0.05, dur: 0.09, gain: 0.18 });
+      playTone({ type: "triangle", freq: 392.00, delay: 0.10, dur: 0.1, gain: 0.18 });
+      playTone({ type: "sine", freq: 523.25, delay: 0.15, dur: 0.24, gain: 0.22 });
+    }
+
+    function playCursorMove(r, c) {
+      record("cursorMove");
+      var base = 220 + (r * 14) + (c * 10);
+      playTone({ type: "sine", freq: base, freqEnd: base * 1.06, dur: 0.032, gain: 0.045 });
+    }
+
+    function playFocusToggle(toPalette) {
+      record("focusToggle");
+      playTone({
+        type: "triangle",
+        freq: toPalette ? 440 : 587.33,
+        freqEnd: toPalette ? 659.25 : 392.00,
+        dur: 0.075,
+        gain: 0.12,
+      });
+    }
+
+    function playColorSelect(idx) {
+      record("colorSelect");
+      var note = COLOR_NOTES[clamp(idx, 0, 8)];
+      playTone({ type: "triangle", freq: note, dur: 0.09, gain: 0.15 });
+      playTone({ type: "sine", freq: note * 0.5, dur: 0.07, gain: 0.06 });
+    }
+
+    function playTilePlace(idx) {
+      record("tilePlace");
+      var note = COLOR_NOTES[clamp(idx, 0, 8)];
+      playTone({ type: "triangle", freq: note, dur: 0.16, gain: 0.22 });
+      playTone({ type: "sine", freq: note * 1.5, delay: 0.015, dur: 0.12, gain: 0.08 });
+      playNoise({ filterType: "highpass", freq: 2400, dur: 0.025, gain: 0.03 });
+    }
+
+    function playUnitComplete(count) {
+      record("unitComplete");
+      var n = Math.max(1, count || 1);
+      var chord = [523.25, 659.25, 783.99, 1046.50];
+      var steps = Math.min(chord.length, 2 + n);
+      for (var i = 0; i < steps; i++) {
+        playTone({
+          type: "sine",
+          freq: chord[i],
+          delay: 0.06 + i * 0.055,
+          dur: 0.26,
+          gain: 0.16,
+        });
+      }
+    }
+
+    function playConflict() {
+      record("conflict");
+      playTone({ type: "sawtooth", freq: 155, freqEnd: 110, dur: 0.14, gain: 0.13 });
+      playTone({ type: "square", freq: 116.54, freqEnd: 92.5, delay: 0.04, dur: 0.13, gain: 0.09 });
+      playNoise({ filterType: "lowpass", freq: 650, dur: 0.07, gain: 0.06 });
+    }
+
+    function playLocked() {
+      record("locked");
+      playTone({ type: "square", freq: 196, freqEnd: 164.81, dur: 0.065, gain: 0.08 });
+      playTone({ type: "square", freq: 164.81, delay: 0.05, dur: 0.06, gain: 0.06 });
+    }
+
+    function playHoldTick(step) {
+      record("holdTick");
+      var freqs = [329.63, 440.00, 587.33];
+      var freq = freqs[clamp((step || 1) - 1, 0, 2)];
+      playTone({ type: "sine", freq: freq, dur: 0.055, gain: 0.09 });
+    }
+
+    function playTileClear() {
+      record("tileClear");
+      playTone({ type: "triangle", freq: 523.25, freqEnd: 196, dur: 0.15, gain: 0.17 });
+      playNoise({ filterType: "bandpass", freq: 1100, q: 1.2, dur: 0.09, gain: 0.06 });
+    }
+
+    function playPuzzleWin() {
+      record("puzzleWin");
+      var notes = [523.25, 659.25, 783.99, 1046.50, 1318.51, 1567.98];
+      for (var i = 0; i < notes.length; i++) {
+        playTone({
+          type: i % 2 === 0 ? "triangle" : "sine",
+          freq: notes[i],
+          delay: i * 0.075,
+          dur: i === notes.length - 1 ? 0.52 : 0.24,
+          gain: 0.19,
+        });
+      }
+      playTone({ type: "sine", freq: 523.25, delay: 0.42, dur: 0.6, gain: 0.13 });
+      playTone({ type: "sine", freq: 783.99, delay: 0.42, dur: 0.6, gain: 0.11 });
+    }
+
+    function playUiBack() {
+      record("uiBack");
+      playTone({ type: "triangle", freq: 440, freqEnd: 293.66, dur: 0.095, gain: 0.13 });
+    }
+
+    function playMuteToggle() {
+      record("muteToggle");
+      if (!muted) {
+        playTone({ type: "sine", freq: 659.25, dur: 0.07, gain: 0.14 });
+        playTone({ type: "sine", freq: 880.00, delay: 0.05, dur: 0.08, gain: 0.12 });
+      }
+    }
+
+    function getState() {
+      return {
+        unlocked: unlocked,
+        muted: muted,
+        supported: !!(window.AudioContext || window.webkitAudioContext),
+        lastEvent: lastEvent,
+        eventCounts: Object.assign({}, eventCounts),
+      };
+    }
+
+    return {
+      unlock: unlock,
+      isMuted: function () { return muted; },
+      toggleMute: toggleMute,
+      playUiStart: playUiStart,
+      playUiNav: playUiNav,
+      playGameStart: playGameStart,
+      playCursorMove: playCursorMove,
+      playFocusToggle: playFocusToggle,
+      playColorSelect: playColorSelect,
+      playTilePlace: playTilePlace,
+      playUnitComplete: playUnitComplete,
+      playConflict: playConflict,
+      playLocked: playLocked,
+      playHoldTick: playHoldTick,
+      playTileClear: playTileClear,
+      playPuzzleWin: playPuzzleWin,
+      playUiBack: playUiBack,
+      playMuteToggle: playMuteToggle,
+      getState: getState,
+    };
+  })();
 
   // ---- Canvas & Context ----
   var canvas = document.getElementById("game");
@@ -113,6 +438,7 @@
   var statusHint = null;
   var pointerState = null;
   var holdState = null;
+  var winInputUnlockAt = 0;
 
   var layout = null;
   var lastFrameTime = 0;
@@ -206,11 +532,123 @@
     }
   }
 
+  function countSolutions(board, limit) {
+    var maxLimit = (typeof limit === "number" && limit > 0) ? limit : 2;
+    var rowMask = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var colMask = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var boxMask = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var empties = [];
+
+    for (var r = 0; r < 9; r++) {
+      for (var c = 0; c < 9; c++) {
+        var v = board[r][c];
+        if (v !== 0) {
+          var bit = 1 << v;
+          var b = Math.floor(r / 3) * 3 + Math.floor(c / 3);
+          if ((rowMask[r] & bit) || (colMask[c] & bit) || (boxMask[b] & bit)) {
+            return 0;
+          }
+          rowMask[r] |= bit;
+          colMask[c] |= bit;
+          boxMask[b] |= bit;
+        } else {
+          empties.push(r * 9 + c);
+        }
+      }
+    }
+
+    var FULL = 0x3FE; // bits 1..9
+    var solutions = 0;
+
+    function popcount(m) {
+      var n = 0;
+      while (m) {
+        m &= m - 1;
+        n++;
+      }
+      return n;
+    }
+
+    function dfs(remaining) {
+      if (solutions >= maxLimit) return;
+      if (remaining === 0) {
+        solutions++;
+        return;
+      }
+
+      var bestIdx = -1;
+      var bestMask = 0;
+      var bestCount = 10;
+
+      for (var i = 0; i < empties.length; i++) {
+        var idx = empties[i];
+        if (idx < 0) continue;
+        var er = Math.floor(idx / 9);
+        var ec = idx % 9;
+        var eb = Math.floor(er / 3) * 3 + Math.floor(ec / 3);
+        var cand = FULL & ~(rowMask[er] | colMask[ec] | boxMask[eb]);
+        if (cand === 0) return;
+        var cnt = popcount(cand);
+        if (cnt < bestCount) {
+          bestCount = cnt;
+          bestMask = cand;
+          bestIdx = i;
+          if (cnt === 1) break;
+        }
+      }
+
+      var cell = empties[bestIdx];
+      var r = Math.floor(cell / 9);
+      var c = cell % 9;
+      var b = Math.floor(r / 3) * 3 + Math.floor(c / 3);
+      empties[bestIdx] = -1;
+
+      var mask = bestMask;
+      while (mask && solutions < maxLimit) {
+        var bit = mask & -mask;
+        mask ^= bit;
+        rowMask[r] |= bit;
+        colMask[c] |= bit;
+        boxMask[b] |= bit;
+        dfs(remaining - 1);
+        rowMask[r] ^= bit;
+        colMask[c] ^= bit;
+        boxMask[b] ^= bit;
+      }
+
+      empties[bestIdx] = cell;
+    }
+
+    dfs(empties.length);
+    return solutions;
+  }
+
+  function countCompletedUnits(board, row, col) {
+    var count = 0;
+    var rowFull = true;
+    for (var c = 0; c < 9; c++) { if (board[row][c] === 0) { rowFull = false; break; } }
+    if (rowFull) count++;
+
+    var colFull = true;
+    for (var r = 0; r < 9; r++) { if (board[r][col] === 0) { colFull = false; break; } }
+    if (colFull) count++;
+
+    var boxFull = true;
+    var br = Math.floor(row / 3) * 3;
+    var bc = Math.floor(col / 3) * 3;
+    for (var i = br; i < br + 3 && boxFull; i++) {
+      for (var j = bc; j < bc + 3; j++) {
+        if (board[i][j] === 0) { boxFull = false; break; }
+      }
+    }
+    if (boxFull) count++;
+    return count;
+  }
+
   function createPuzzle(solved, removedCount) {
     var puzzle = [];
     for (var r = 0; r < 9; r++) {
-      puzzle[r] = [];
-      for (var c = 0; c < 9; c++) { puzzle[r][c] = solved[r][c]; }
+      puzzle[r] = solved[r].slice();
     }
     var positions = [];
     for (var i = 0; i < 81; i++) {
@@ -219,15 +657,46 @@
     shuffle(positions);
     var removed = 0;
     for (var k = 0; k < positions.length && removed < removedCount; k++) {
-      puzzle[positions[k][0]][positions[k][1]] = 0;
-      removed++;
+      var pr = positions[k][0];
+      var pc = positions[k][1];
+      var saved = puzzle[pr][pc];
+      puzzle[pr][pc] = 0;
+      if (countSolutions(puzzle, 2) === 1) {
+        removed++;
+      } else {
+        puzzle[pr][pc] = saved;
+      }
     }
     return puzzle;
   }
 
   function initGame() {
-    solvedBoard = generateSolvedBoard();
-    puzzleBoard = createPuzzle(solvedBoard, DIFF_CONFIG[difficulty].removed);
+    var targetRemoved = DIFF_CONFIG[difficulty].removed;
+    var bestSolved = null;
+    var bestPuzzle = null;
+    var bestRemoved = -1;
+    var maxAttempts = (difficulty === "Hard") ? 3 : 1;
+    var minHardTarget = 48;
+
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      var candidateSolved = generateSolvedBoard();
+      var candidatePuzzle = createPuzzle(candidateSolved, targetRemoved);
+      var removedCount = 0;
+      for (var cr = 0; cr < 9; cr++) {
+        for (var cc = 0; cc < 9; cc++) {
+          if (candidatePuzzle[cr][cc] === 0) removedCount++;
+        }
+      }
+      if (removedCount > bestRemoved) {
+        bestRemoved = removedCount;
+        bestSolved = candidateSolved;
+        bestPuzzle = candidatePuzzle;
+      }
+      if (difficulty !== "Hard" || bestRemoved >= minHardTarget) break;
+    }
+
+    solvedBoard = bestSolved;
+    puzzleBoard = bestPuzzle;
     initialBoard = [];
     cellGrid = [];
     filledCells = 0;
@@ -275,12 +744,18 @@
   }
 
   function recalcLayout(force) {
-    var vw = Math.max(1, Math.floor(window.innerWidth));
-    var vh = Math.max(1, Math.floor(window.innerHeight));
+    var vv = window.visualViewport;
+    var useVv = vv && (!vv.scale || Math.abs(vv.scale - 1) < 0.01);
+    var vw = Math.max(1, Math.floor(useVv ? vv.width : window.innerWidth));
+    var vh = Math.max(1, Math.floor(useVv ? vv.height : window.innerHeight));
     var dpr = Math.min(window.devicePixelRatio || 1, 3);
 
     if (!force && layout && layout.w === vw && layout.h === vh && layout.dpr === dpr) {
       return;
+    }
+
+    if (layout && (layout.w !== vw || layout.h !== vh)) {
+      cancelActivePointer();
     }
 
     canvas.width = Math.round(vw * dpr);
@@ -294,6 +769,26 @@
     var isLandscape = vw > vh * 1.15;
     var topBarH = Math.round(clamp(vh * 0.068, 34, 56));
 
+    // Compact top-bar buttons (MENU in playing, SFX across all screens)
+    var btnH = Math.round(clamp(topBarH - 10, 22, 34));
+    var btnY = Math.round((topBarH - btnH) / 2);
+    var btnPadR = Math.round(clamp(vw * 0.02, 8, 18));
+    var btnGap = Math.round(clamp(vw * 0.012, 5, 10));
+    var muteBtnW = Math.round(clamp(vw * 0.14, 40, 56));
+    var menuBtnW = Math.round(clamp(vw * 0.16, 44, 64));
+    var muteBtnRect = {
+      x: vw - btnPadR - muteBtnW,
+      y: btnY,
+      w: muteBtnW,
+      h: btnH,
+    };
+    var menuBtnRect = {
+      x: muteBtnRect.x - btnGap - menuBtnW,
+      y: btnY,
+      w: menuBtnW,
+      h: btnH,
+    };
+
     var layoutMode = isLandscape ? "landscape" : "portrait";
     var paletteLayout = "row9";
     var boardX, boardY, boardSize, cellSize, gap, panelRect;
@@ -305,18 +800,22 @@
       paletteLayout = "grid3x3";
       var padX = Math.round(clamp(vw * 0.025, 10, 32));
       var padY = Math.round(clamp((vh - topBarH) * 0.04, 8, 24));
-      gap = Math.round(clamp(vw * 0.025, 12, 32));
+      gap = Math.round(clamp(vw * 0.025, 10, 32));
 
-      var availW = vw - padX * 2;
-      var availH = vh - topBarH - padY * 2;
-      var panelMinW = Math.round(clamp(availH * 0.56, 150, 300));
+      var availW = Math.max(200, vw - padX * 2);
+      var availH = Math.max(120, vh - topBarH - padY * 2);
+      var panelMinW = Math.round(clamp(availH * 0.56, Math.min(150, Math.floor(availW * 0.36)), 300));
       var maxBoardW = Math.max(108, availW - panelMinW - gap);
       var rawBoardSize = Math.min(availH, maxBoardW);
 
       cellSize = Math.max(12, Math.floor(rawBoardSize / 9));
       boardSize = cellSize * 9;
 
-      var panelW = Math.round(clamp(Math.min(boardSize * 0.72, availW - boardSize - gap), 150, 400));
+      var panelW = Math.round(clamp(
+        Math.min(boardSize * 0.72, availW - boardSize - gap),
+        Math.min(150, Math.max(96, availW - boardSize - gap)),
+        400
+      ));
       var panelH = boardSize;
       var groupW = boardSize + gap + panelW;
 
@@ -330,15 +829,15 @@
       };
 
       var panelPad = Math.round(clamp(panelW * 0.06, 8, 18));
-      panelHeaderH = Math.round(clamp(panelH * 0.11, 24, 42));
-      panelFooterH = Math.round(clamp(panelH * 0.16, 34, 58));
+      panelHeaderH = Math.round(clamp(panelH * 0.11, 22, 42));
+      panelFooterH = Math.round(clamp(panelH * 0.16, 30, 58));
 
-      var gridAvailW = panelW - panelPad * 2;
-      var gridAvailH = Math.max(60, panelH - panelHeaderH - panelFooterH - panelPad);
+      var gridAvailW = Math.max(48, panelW - panelPad * 2);
+      var gridAvailH = Math.max(48, panelH - panelHeaderH - panelFooterH - panelPad);
       var gridSide = Math.min(gridAvailW, gridAvailH);
       var pitch = gridSide / 3;
-      var swatchGap = Math.round(clamp(pitch * 0.14, 4, 12));
-      var swatchSize = Math.max(18, Math.floor(pitch - swatchGap));
+      var swatchGap = Math.round(clamp(pitch * 0.14, 3, 12));
+      var swatchSize = Math.max(12, Math.floor(pitch - swatchGap));
       var actualGrid = swatchSize * 3 + swatchGap * 2;
 
       var gridStartX = Math.round(panelRect.x + (panelW - actualGrid) / 2);
@@ -361,21 +860,21 @@
       }
     } else {
       var pPadX = Math.round(clamp(vw * 0.03, 8, 28));
-      var pPadY = Math.round(clamp((vh - topBarH) * 0.02, 8, 20));
-      gap = Math.round(clamp((vh - topBarH) * 0.02, 8, 20));
+      var pPadY = Math.round(clamp((vh - topBarH) * 0.02, 6, 20));
+      gap = Math.round(clamp((vh - topBarH) * 0.02, 6, 20));
 
-      var pAvailW = vw - pPadX * 2;
-      var pAvailH = vh - topBarH - pPadY * 2;
+      var pAvailW = Math.max(180, vw - pPadX * 2);
+      var pAvailH = Math.max(180, vh - topBarH - pPadY * 2);
 
-      if (pAvailW < 480 && (pAvailH - pAvailW) >= 165) {
+      if (pAvailW < 480 && (pAvailH - pAvailW) >= 120) {
         paletteLayout = "rows54";
       } else {
         paletteLayout = "row9";
       }
 
       var minPaletteH = (paletteLayout === "rows54")
-        ? 150
-        : Math.round(clamp(pAvailH * 0.17, 96, 145));
+        ? Math.round(clamp(pAvailH * 0.28, 108, 150))
+        : Math.round(clamp(pAvailH * 0.17, 88, 145));
       var maxPaletteH = (paletteLayout === "rows54") ? 232 : 160;
 
       var pRawBoardSize = Math.min(pAvailW, Math.max(108, pAvailH - gap - minPaletteH));
@@ -385,7 +884,7 @@
       var remH = Math.max(minPaletteH, pAvailH - boardSize - gap);
       var palettePanelH = Math.round(clamp(remH, minPaletteH, maxPaletteH));
       if (boardSize + gap + palettePanelH > pAvailH) {
-        palettePanelH = Math.max(88, pAvailH - boardSize - gap);
+        palettePanelH = Math.max(82, pAvailH - boardSize - gap);
       }
 
       var totalH = boardSize + gap + palettePanelH;
@@ -403,20 +902,20 @@
         h: palettePanelH,
       };
 
-      var pInnerPadX = Math.round(clamp(pPanelW * 0.03, 8, 16));
-      panelHeaderH = Math.round(clamp(palettePanelH * 0.16, 20, 30));
-      panelFooterH = Math.round(clamp(palettePanelH * 0.15, 20, 28));
-      var innerW = pPanelW - pInnerPadX * 2;
-      var innerH = Math.max(36, palettePanelH - panelHeaderH - panelFooterH - 8);
+      var pInnerPadX = Math.round(clamp(pPanelW * 0.03, 6, 16));
+      panelHeaderH = Math.round(clamp(palettePanelH * 0.16, 18, 30));
+      panelFooterH = Math.round(clamp(palettePanelH * 0.15, 18, 28));
+      var innerW = Math.max(100, pPanelW - pInnerPadX * 2);
+      var innerH = Math.max(32, palettePanelH - panelHeaderH - panelFooterH - 8);
       var midTop = panelRect.y + panelHeaderH;
       var midH = palettePanelH - panelHeaderH - panelFooterH;
 
       if (paletteLayout === "rows54") {
-        var colGap54 = Math.round(clamp(innerW * 0.025, 6, 12));
-        var rowGap54 = Math.round(clamp(innerH * 0.08, 6, 12));
+        var colGap54 = Math.round(clamp(innerW * 0.025, 4, 12));
+        var rowGap54 = Math.round(clamp(innerH * 0.08, 4, 12));
         var swW54 = Math.floor((innerW - colGap54 * 4) / 5);
         var swH54 = Math.floor((innerH - rowGap54) / 2);
-        var sw54 = Math.max(24, Math.min(swW54, swH54, 68));
+        var sw54 = Math.max(16, Math.min(swW54, swH54, 68));
 
         var rowsTotalH = 2 * sw54 + rowGap54;
         var row0Y = Math.round(midTop + Math.max(0, (midH - rowsTotalH) / 2));
@@ -451,9 +950,9 @@
           paletteHitRects.push(expandHitRect(r1, padX54, padY54, panelRect));
         }
       } else {
-        var colGap9 = Math.round(clamp(innerW * 0.015, 4, 10));
+        var colGap9 = Math.round(clamp(innerW * 0.015, 3, 10));
         var swW9 = Math.floor((innerW - colGap9 * 8) / 9);
-        var sw9 = Math.max(22, Math.min(swW9, innerH - 4, 72));
+        var sw9 = Math.max(16, Math.min(swW9, innerH - 4, 72));
         var rowW9 = 9 * sw9 + 8 * colGap9;
         var rowStartX9 = Math.round(panelRect.x + (pPanelW - rowW9) / 2);
         var rowStartY9 = Math.round(midTop + Math.max(0, (midH - sw9) / 2));
@@ -477,14 +976,14 @@
     var difficultyLayout = (vw > vh * 1.35) ? "horizontal" : "vertical";
     var difficultyRects = [];
     if (difficultyLayout === "horizontal") {
-      var dAreaW = Math.round(clamp(vw * 0.86, 320, 860));
-      var dGapH = Math.round(clamp(vw * 0.025, 12, 28));
+      var dAreaW = Math.round(clamp(vw * 0.86, Math.min(320, vw - 24), 860));
+      var dGapH = Math.round(clamp(vw * 0.025, 10, 28));
       var dCardW = Math.min(260, Math.floor((dAreaW - dGapH * 2) / 3));
-      var dCardH = Math.round(clamp(vh * 0.34, 86, 170));
+      var dCardH = Math.round(clamp(vh * 0.34, 82, 170));
       var dTotalW = dCardW * 3 + dGapH * 2;
       var dStartX = Math.round((vw - dTotalW) / 2);
-      var dMinY = Math.round(vh * 0.24);
-      var dMaxBottom = vh - Math.max(44, Math.round(vh * 0.13));
+      var dMinY = Math.round(Math.max(topBarH + 16, vh * 0.24));
+      var dMaxBottom = vh - Math.max(40, Math.round(vh * 0.13));
       var dY = Math.round(clamp(vh * 0.52 - dCardH / 2, dMinY, Math.max(dMinY, dMaxBottom - dCardH)));
       for (var dh = 0; dh < 3; dh++) {
         difficultyRects.push({
@@ -495,12 +994,12 @@
         });
       }
     } else {
-      var dvCardW = Math.round(clamp(vw * 0.68, 220, 440));
-      var dvTop = Math.round(vh * 0.23);
+      var dvCardW = Math.round(clamp(vw * 0.72, Math.min(220, vw - 24), 440));
+      var dvTop = Math.round(Math.max(topBarH + 40, vh * 0.23));
       var dvBottom = Math.round(vh * 0.85);
-      var dvAvail = Math.max(180, dvBottom - dvTop);
-      var dvGap = Math.round(clamp(dvAvail * 0.07, 10, 24));
-      var dvCardH = Math.round(clamp((dvAvail - dvGap * 2) / 3, 54, 118));
+      var dvAvail = Math.max(150, dvBottom - dvTop);
+      var dvGap = Math.round(clamp(dvAvail * 0.07, 8, 24));
+      var dvCardH = Math.round(clamp((dvAvail - dvGap * 2) / 3, 46, 118));
       var dvStackH = dvCardH * 3 + dvGap * 2;
       var dvStartY = Math.round(dvTop + Math.max(0, (dvAvail - dvStackH) / 2));
       var dvX = Math.round((vw - dvCardW) / 2);
@@ -525,6 +1024,8 @@
       layoutMode: layoutMode,
       paletteLayout: paletteLayout,
       topBarH: topBarH,
+      menuBtnRect: menuBtnRect,
+      muteBtnRect: muteBtnRect,
       boardX: boardX,
       boardY: boardY,
       boardSize: boardSize,
@@ -626,6 +1127,28 @@
     }
   }
 
+  function drawTopBarButton(rect, label, accentColor) {
+    var r = Math.min(6, rect.h * 0.25);
+    drawRoundRect(rect.x, rect.y, rect.w, rect.h, r, COLORS.navy);
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1, r);
+    ctx.stroke();
+    var fs = Math.round(clamp(rect.h * 0.42, 9, 13));
+    drawText(label, rect.x + rect.w / 2, rect.y + rect.h / 2 + 0.5, fs, accentColor);
+  }
+
+  function drawMuteButton() {
+    if (!layout || !layout.muteBtnRect) return;
+    var isMuted = sfx.isMuted();
+    drawTopBarButton(
+      layout.muteBtnRect,
+      isMuted ? "OFF" : "SFX",
+      isMuted ? COLORS.gray : COLORS.lime
+    );
+  }
+
   // ---- Draw Title Screen ----
 
   function drawTitleScreen(now) {
@@ -675,6 +1198,7 @@
     }
 
     drawCorners(COLORS.skyBlue);
+    drawMuteButton();
     drawScanlines();
   }
 
@@ -729,6 +1253,7 @@
     }
 
     drawCorners(COLORS.skyBlue);
+    drawMuteButton();
     drawScanlines();
   }
 
@@ -745,10 +1270,17 @@
     ctx.fillStyle = "rgba(49,162,242,0.28)";
     ctx.fillRect(0, L.topBarH - 1, L.w, 1);
 
-    var infoSize = Math.round(clamp(Math.min(L.w * 0.034, L.topBarH * 0.42), 11, 20));
-    var barPadX = Math.max(12, Math.round(L.w * 0.025));
-    drawText("IKONOKU — " + DIFF_CONFIG[difficulty].label, barPadX, L.topBarH / 2, infoSize, COLORS.iceBlue, "left");
-    drawText("FILLED: " + filledCells + "/" + totalCells, L.w - barPadX, L.topBarH / 2, infoSize, COLORS.yellow, "right");
+    var compactBar = L.w < 460;
+    var infoSize = Math.round(clamp(Math.min(L.w * (compactBar ? 0.036 : 0.028), L.topBarH * 0.40), 10, 18));
+    var barPadX = Math.max(10, Math.round(L.w * 0.022));
+    var leftLabel = compactBar ? DIFF_CONFIG[difficulty].label : ("IKONOKU \u2014 " + DIFF_CONFIG[difficulty].label);
+    var filledLabel = compactBar ? (filledCells + "/" + totalCells) : ("FILLED: " + filledCells + "/" + totalCells);
+    var countRightX = L.menuBtnRect.x - Math.round(clamp(L.w * 0.02, 8, 16));
+
+    drawText(leftLabel, barPadX, L.topBarH / 2, infoSize, COLORS.iceBlue, "left");
+    drawText(filledLabel, countRightX, L.topBarH / 2, infoSize, COLORS.yellow, "right");
+    drawTopBarButton(L.menuBtnRect, "MENU", COLORS.skyBlue);
+    drawMuteButton();
 
     // ---- Board Border ----
     drawRect(L.boardX - 2, L.boardY - 2, L.boardSize + 4, L.boardSize + 4, COLORS.gray);
@@ -814,18 +1346,15 @@
     var thick = Math.max(2, Math.round(cs * 0.055));
     ctx.strokeStyle = COLORS.white;
     ctx.lineWidth = thick;
-    for (var vc = 0; vc <= 9; vc++) {
-      if (vc % 3 === 0) {
-        var vx = L.boardX + vc * cs;
-        ctx.beginPath(); ctx.moveTo(vx, L.boardY); ctx.lineTo(vx, L.boardY + L.boardSize); ctx.stroke();
-      }
+    for (var vc = 3; vc <= 6; vc += 3) {
+      var vx = L.boardX + vc * cs;
+      ctx.beginPath(); ctx.moveTo(vx, L.boardY); ctx.lineTo(vx, L.boardY + L.boardSize); ctx.stroke();
     }
-    for (var vh = 0; vh <= 9; vh++) {
-      if (vh % 3 === 0) {
-        var vy = L.boardY + vh * cs;
-        ctx.beginPath(); ctx.moveTo(L.boardX, vy); ctx.lineTo(L.boardX + L.boardSize, vy); ctx.stroke();
-      }
+    for (var vh = 3; vh <= 6; vh += 3) {
+      var vy = L.boardY + vh * cs;
+      ctx.beginPath(); ctx.moveTo(L.boardX, vy); ctx.lineTo(L.boardX + L.boardSize, vy); ctx.stroke();
     }
+    ctx.strokeRect(L.boardX, L.boardY, L.boardSize, L.boardSize);
 
     // ---- Invalid Placement Flash & Conflict Highlight ----
     if (flashCell && flashRemainingMs > 0) {
@@ -996,7 +1525,7 @@
     var footerCy = footerTop + L.panelFooterH * 0.48;
     var footerCx = pRect.x + pRect.w / 2;
 
-    if (holdState && holdState.progress > 0.05) {
+    if (holdState && (now - holdState.startTime) >= HOLD_VISUAL_DELAY) {
       var holdHintSize = Math.round(clamp(pRect.w * 0.055, 10, 14));
       drawText("HOLDING TO CLEAR...", footerCx, footerCy, holdHintSize, COLORS.iceBlue);
     } else if (statusHint && statusHint.remainingMs > 0) {
@@ -1014,7 +1543,8 @@
     } else {
       var pHintSize = Math.round(clamp(Math.min(pRect.w * 0.036, L.panelFooterH * 0.46), 9, 14));
       if (inputFocus === "palette") {
-        drawText("PALETTE: \u2190 \u2192 MOVE · ENTER PICK · TAB GRID", footerCx, footerCy, pHintSize, COLORS.skyBlue);
+        var palArrowHint = (L.paletteLayout === "rows54") ? "\u2190\u2191\u2192\u2193" : "\u2190 \u2192";
+        drawText("PALETTE: " + palArrowHint + " · ENTER/SPACE · TAB", footerCx, footerCy, pHintSize, COLORS.skyBlue);
       } else {
         drawText("TAP COLOR · TAP CELL · HOLD TILE TO CLEAR", footerCx, footerCy, pHintSize, COLORS.gray);
       }
@@ -1032,10 +1562,10 @@
 
     drawRect(0, 0, L.w, L.h, COLORS.navy);
 
-    // Floating color blocks (confetti)
+    // Floating color blocks (confetti) with smooth top/bottom wrap-around
     for (var i = 0; i < 40; i++) {
       var px = (Math.sin(t * 0.8 + i * 2.1) * 0.5 + 0.5) * L.w;
-      var py = ((t * 0.12 + i * 0.07) % 1.2) * L.h;
+      var py = (((t * 0.12 + i * 0.07) % 1.2) - 0.1) * L.h;
       var sz = L.minDim * 0.018 + Math.sin(i * 1.5) * L.minDim * 0.004;
       ctx.fillStyle = GAME_COLORS[i % 9];
       ctx.globalAlpha = 0.35;
@@ -1093,6 +1623,7 @@
     }
 
     drawCorners(COLORS.lime);
+    drawMuteButton();
     drawScanlines();
   }
 
@@ -1135,7 +1666,11 @@
   // ---- Game Actions ----
 
   function placeColor(autoAdvance) {
-    if (initialBoard[cursorRow][cursorCol] !== 0) return false;
+    if (initialBoard[cursorRow][cursorCol] !== 0) {
+      showStatusHint("LOCKED CLUE", COLORS.gray, 1200);
+      sfx.playLocked();
+      return false;
+    }
     if (cellGrid[cursorRow][cursorCol] !== 0) return false;
     if (selectedColor < 1 || selectedColor > 9) return false;
 
@@ -1144,11 +1679,21 @@
       conflictCells = getConflicts(cellGrid, cursorRow, cursorCol, selectedColor);
       flashRemainingMs = FLASH_DURATION;
       showStatusHint("RULE CONFLICT!", COLORS.crimson, 1200);
+      sfx.playConflict();
       return false;
     }
 
-    cellGrid[cursorRow][cursorCol] = selectedColor;
+    var placedRow = cursorRow;
+    var placedCol = cursorCol;
+    var placedVal = selectedColor;
+    cellGrid[placedRow][placedCol] = placedVal;
     filledCells++;
+
+    sfx.playTilePlace(placedVal - 1);
+    var completedUnits = countCompletedUnits(cellGrid, placedRow, placedCol);
+    if (completedUnits > 0 && filledCells < totalCells) {
+      sfx.playUnitComplete(completedUnits);
+    }
 
     if (autoAdvance) {
       var found = false;
@@ -1176,19 +1721,36 @@
 
     if (filledCells === totalCells) {
       gameState = STATE_WIN;
+      winInputUnlockAt = performance.now() + WIN_INPUT_GRACE_MS;
       pointerState = null;
       holdState = null;
+      sfx.playPuzzleWin();
     }
     return true;
   }
 
   function clearPlayerCell(row, col) {
-    if (initialBoard[row][col] !== 0) return false;
+    if (initialBoard[row][col] !== 0) {
+      showStatusHint("LOCKED CLUE", COLORS.gray, 1200);
+      sfx.playLocked();
+      return false;
+    }
     if (cellGrid[row][col] === 0) return false;
 
     var oldColor = cellGrid[row][col];
     cellGrid[row][col] = 0;
     filledCells--;
+
+    if (holdState && holdState.row === row && holdState.col === col) {
+      if (pointerState && pointerState.pointerId === holdState.pointerId) {
+        pointerState.holdCleared = true;
+      }
+      holdState = null;
+    }
+    if (pointerState && pointerState.row === row && pointerState.col === col) {
+      pointerState.holdCleared = true;
+    }
+
     clearEffect = {
       row: row,
       col: col,
@@ -1197,17 +1759,54 @@
       durationMs: CLEAR_EFFECT_DURATION,
     };
     showStatusHint("TILE CLEARED", COLORS.iceBlue, 1200);
+    sfx.playTileClear();
     return true;
   }
 
   // ---- Input Handlers ----
 
+  function isIgnoredActionKey(key) {
+    return (
+      key === "Shift" ||
+      key === "Control" ||
+      key === "Alt" ||
+      key === "Meta" ||
+      key === "CapsLock" ||
+      key === "Tab" ||
+      key === "Escape" ||
+      /^F([1-9]|1[0-2])$/.test(key)
+    );
+  }
+
   function getCanvasCoords(cx, cy) {
     var rect = canvas.getBoundingClientRect();
+    var scaleX = (layout && rect.width > 0) ? (layout.w / rect.width) : 1;
+    var scaleY = (layout && rect.height > 0) ? (layout.h / rect.height) : 1;
     return {
-      x: cx - rect.left,
-      y: cy - rect.top,
+      x: (cx - rect.left) * scaleX,
+      y: (cy - rect.top) * scaleY,
     };
+  }
+
+  function updateHoverCursor(pos) {
+    if (!layout) return;
+    var clickable = false;
+    if (pointInRect(pos.x, pos.y, layout.muteBtnRect)) {
+      clickable = true;
+    } else if (gameState === STATE_TITLE || gameState === STATE_WIN) {
+      clickable = true;
+    } else if (gameState === STATE_DIFFICULTY) {
+      clickable = getDifficultyButton(pos.x, pos.y) >= 0;
+    } else if (gameState === STATE_PLAYING) {
+      if (pointInRect(pos.x, pos.y, layout.menuBtnRect)) {
+        clickable = true;
+      } else if (getPaletteIndex(pos.x, pos.y) >= 0) {
+        clickable = true;
+      } else {
+        clickable = !!getGridCell(pos.x, pos.y);
+      }
+    }
+    canvas.style.cursor = clickable ? "pointer" : "default";
   }
 
   function handlePointerDown(e) {
@@ -1216,10 +1815,18 @@
     if (pointerState !== null) return;
 
     e.preventDefault();
+    sfx.unlock();
     var pos = getCanvasCoords(e.clientX, e.clientY);
+
+    // Global SFX mute button across all screens
+    if (pointInRect(pos.x, pos.y, layout.muteBtnRect)) {
+      sfx.toggleMute();
+      return;
+    }
 
     if (gameState === STATE_TITLE) {
       gameState = STATE_DIFFICULTY;
+      sfx.playUiStart();
       return;
     }
 
@@ -1230,22 +1837,34 @@
         difficulty = DIFF_KEYS[btn];
         gameState = STATE_PLAYING;
         initGame();
+        sfx.playGameStart();
       }
       return;
     }
 
     if (gameState === STATE_WIN) {
+      if (performance.now() < winInputUnlockAt) return;
       gameState = STATE_DIFFICULTY;
+      sfx.playUiStart();
       return;
     }
 
     if (gameState === STATE_PLAYING) {
+      // Top-bar MENU button
+      if (pointInRect(pos.x, pos.y, layout.menuBtnRect)) {
+        cancelActivePointer();
+        gameState = STATE_DIFFICULTY;
+        sfx.playUiBack();
+        return;
+      }
+
       // Check color palette swatches first
       var palIdx = getPaletteIndex(pos.x, pos.y);
       if (palIdx >= 0) {
         paletteCursor = palIdx;
         selectedColor = palIdx + 1;
         inputFocus = "grid";
+        sfx.playColorSelect(palIdx);
         return;
       }
 
@@ -1265,6 +1884,11 @@
         var wasEmpty = !isLocked && currentVal === 0;
         var wasPlayerFilled = !isLocked && currentVal !== 0;
         var now = performance.now();
+
+        if (isLocked) {
+          showStatusHint("LOCKED CLUE", COLORS.gray, 1200);
+          sfx.playLocked();
+        }
 
         pointerState = {
           pointerId: e.pointerId,
@@ -1286,6 +1910,7 @@
             startTime: now,
             progress: 0,
             pointerId: e.pointerId,
+            lastTickStep: 0,
           };
         } else {
           holdState = null;
@@ -1295,10 +1920,15 @@
   }
 
   function handlePointerMove(e) {
-    if (!pointerState || e.pointerId !== pointerState.pointerId || pointerState.cancelled) return;
     if (!layout) return;
-
     var pos = getCanvasCoords(e.clientX, e.clientY);
+
+    if (e.pointerType === "mouse" && !pointerState) {
+      updateHoverCursor(pos);
+    }
+
+    if (!pointerState || e.pointerId !== pointerState.pointerId || pointerState.cancelled) return;
+
     var cellX = layout.boardX + pointerState.col * layout.cellSize;
     var cellY = layout.boardY + pointerState.row * layout.cellSize;
     var slop = Math.max(16, layout.cellSize * 0.45);
@@ -1357,8 +1987,20 @@
   function handleKeyDown(e) {
     var key = e.key;
 
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    sfx.unlock();
+
+    if (key === "m" || key === "M") {
+      sfx.toggleMute();
+      e.preventDefault();
+      return;
+    }
+
     if (gameState === STATE_TITLE) {
+      if (e.repeat || isIgnoredActionKey(key)) return;
       gameState = STATE_DIFFICULTY;
+      sfx.playUiStart();
       e.preventDefault();
       return;
     }
@@ -1366,14 +2008,21 @@
     if (gameState === STATE_DIFFICULTY) {
       if (key === "ArrowUp" || key === "ArrowLeft") {
         difficultyCursor = (difficultyCursor + 2) % 3;
+        sfx.playUiNav();
         e.preventDefault();
       } else if (key === "ArrowDown" || key === "ArrowRight") {
         difficultyCursor = (difficultyCursor + 1) % 3;
+        sfx.playUiNav();
         e.preventDefault();
       } else if (key === "Enter" || key === " ") {
         difficulty = DIFF_KEYS[difficultyCursor];
         gameState = STATE_PLAYING;
         initGame();
+        sfx.playGameStart();
+        e.preventDefault();
+      } else if (key === "Escape") {
+        gameState = STATE_TITLE;
+        sfx.playUiBack();
         e.preventDefault();
       }
       return;
@@ -1382,47 +2031,110 @@
     if (gameState === STATE_PLAYING) {
       if (key === "Tab") {
         inputFocus = (inputFocus === "grid" ? "palette" : "grid");
+        sfx.playFocusToggle(inputFocus === "palette");
+        e.preventDefault();
+        return;
+      }
+
+      if (key === "Escape") {
+        if (inputFocus === "palette") {
+          inputFocus = "grid";
+          sfx.playFocusToggle(false);
+        } else {
+          cancelActivePointer();
+          gameState = STATE_DIFFICULTY;
+          sfx.playUiBack();
+        }
         e.preventDefault();
         return;
       }
 
       if (inputFocus === "palette") {
-        if (key === "ArrowLeft" || key === "ArrowUp") {
+        var palLayout = layout ? layout.paletteLayout : "row9";
+        if (key === "ArrowLeft") {
           paletteCursor = (paletteCursor + 8) % 9;
           selectedColor = paletteCursor + 1;
+          sfx.playColorSelect(paletteCursor);
           e.preventDefault();
-        } else if (key === "ArrowRight" || key === "ArrowDown") {
+        } else if (key === "ArrowRight") {
           paletteCursor = (paletteCursor + 1) % 9;
           selectedColor = paletteCursor + 1;
+          sfx.playColorSelect(paletteCursor);
           e.preventDefault();
-        } else if (key === "Enter") {
+        } else if (key === "ArrowUp") {
+          if (palLayout === "grid3x3") {
+            paletteCursor = (paletteCursor + 6) % 9;
+          } else if (palLayout === "rows54") {
+            if (paletteCursor >= 5) paletteCursor = paletteCursor - 5;
+            else paletteCursor = 5 + Math.min(paletteCursor, 3);
+          } else {
+            paletteCursor = (paletteCursor + 8) % 9;
+          }
+          selectedColor = paletteCursor + 1;
+          sfx.playColorSelect(paletteCursor);
+          e.preventDefault();
+        } else if (key === "ArrowDown") {
+          if (palLayout === "grid3x3") {
+            paletteCursor = (paletteCursor + 3) % 9;
+          } else if (palLayout === "rows54") {
+            if (paletteCursor < 5) paletteCursor = 5 + Math.min(paletteCursor, 3);
+            else paletteCursor = paletteCursor - 5;
+          } else {
+            paletteCursor = (paletteCursor + 1) % 9;
+          }
+          selectedColor = paletteCursor + 1;
+          sfx.playColorSelect(paletteCursor);
+          e.preventDefault();
+        } else if (key === "Enter" || key === " ") {
           selectedColor = paletteCursor + 1;
           inputFocus = "grid";
+          sfx.playColorSelect(paletteCursor);
+          e.preventDefault();
+        } else if (key >= "1" && key <= "9") {
+          selectedColor = parseInt(key, 10);
+          paletteCursor = selectedColor - 1;
+          inputFocus = "grid";
+          sfx.playColorSelect(paletteCursor);
           e.preventDefault();
         }
         return;
       }
 
       if (key === "ArrowUp") {
+        var prevR = cursorRow;
         cursorRow = Math.max(0, cursorRow - 1);
+        if (cursorRow !== prevR) sfx.playCursorMove(cursorRow, cursorCol);
         e.preventDefault();
       } else if (key === "ArrowDown") {
+        var prevR2 = cursorRow;
         cursorRow = Math.min(8, cursorRow + 1);
+        if (cursorRow !== prevR2) sfx.playCursorMove(cursorRow, cursorCol);
         e.preventDefault();
       } else if (key === "ArrowLeft") {
+        var prevC = cursorCol;
         cursorCol = Math.max(0, cursorCol - 1);
+        if (cursorCol !== prevC) sfx.playCursorMove(cursorRow, cursorCol);
         e.preventDefault();
       } else if (key === "ArrowRight") {
+        var prevC2 = cursorCol;
         cursorCol = Math.min(8, cursorCol + 1);
+        if (cursorCol !== prevC2) sfx.playCursorMove(cursorRow, cursorCol);
         e.preventDefault();
       } else if (key === "Enter" || key === " ") {
-        if (initialBoard[cursorRow][cursorCol] === 0 && cellGrid[cursorRow][cursorCol] === 0) {
+        if (initialBoard[cursorRow][cursorCol] !== 0) {
+          showStatusHint("LOCKED CLUE", COLORS.gray, 1200);
+          sfx.playLocked();
+        } else if (cellGrid[cursorRow][cursorCol] !== 0) {
+          showStatusHint("HOLD / DEL TO CLEAR", COLORS.iceBlue, 1400);
+        } else {
           placeColor(true);
         }
         e.preventDefault();
       } else if (key >= "1" && key <= "9") {
         selectedColor = parseInt(key, 10);
         paletteCursor = selectedColor - 1;
+        sfx.playColorSelect(paletteCursor);
+        e.preventDefault();
       } else if (key === "Backspace" || key === "Delete") {
         clearPlayerCell(cursorRow, cursorCol);
         e.preventDefault();
@@ -1431,7 +2143,10 @@
     }
 
     if (gameState === STATE_WIN) {
+      if (e.repeat || isIgnoredActionKey(key)) return;
+      if (performance.now() < winInputUnlockAt) return;
       gameState = STATE_DIFFICULTY;
+      sfx.playUiStart();
       e.preventDefault();
     }
   }
@@ -1440,8 +2155,8 @@
 
   canvas.addEventListener("pointerdown", handlePointerDown);
   canvas.addEventListener("pointermove", handlePointerMove);
-  canvas.addEventListener("pointerup", handlePointerUp);
-  canvas.addEventListener("pointercancel", cancelActivePointer);
+  window.addEventListener("pointerup", handlePointerUp);
+  window.addEventListener("pointercancel", cancelActivePointer);
   canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
   window.addEventListener("blur", cancelActivePointer);
@@ -1465,12 +2180,18 @@
       return {
         gameState: gameState,
         difficulty: difficulty,
+        difficultyCursor: difficultyCursor,
         filledCells: filledCells,
         totalCells: totalCells,
         selectedColor: selectedColor,
+        paletteCursor: paletteCursor,
         cursorRow: cursorRow,
         cursorCol: cursorCol,
         inputFocus: inputFocus,
+        statusHint: statusHint ? statusHint.text : null,
+        menuBtnRect: layout ? layout.menuBtnRect : null,
+        muteBtnRect: layout ? layout.muteBtnRect : null,
+        audio: sfx.getState(),
         holdDuration: HOLD_CLEAR_DURATION,
         holdProgress: holdState ? holdState.progress : 0,
         holdingCell: holdState ? { row: holdState.row, col: holdState.col } : null,
@@ -1498,9 +2219,15 @@
     if (holdState && gameState === STATE_PLAYING) {
       var elapsed = now - holdState.startTime;
       holdState.progress = clamp(elapsed / HOLD_CLEAR_DURATION, 0, 1);
+      var tickStep = Math.floor(holdState.progress * 4);
+      if (tickStep >= 1 && tickStep <= 3 && tickStep > (holdState.lastTickStep || 0)) {
+        holdState.lastTickStep = tickStep;
+        sfx.playHoldTick(tickStep);
+      }
       if (elapsed >= HOLD_CLEAR_DURATION) {
+        var activeHoldPointerId = holdState.pointerId;
         clearPlayerCell(holdState.row, holdState.col);
-        if (pointerState && pointerState.pointerId === holdState.pointerId) {
+        if (pointerState && pointerState.pointerId === activeHoldPointerId) {
           pointerState.holdCleared = true;
         }
         holdState = null;
