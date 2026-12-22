@@ -1,71 +1,51 @@
 # Ikonoku
 
-An arcade-style cyberpunk Sudoku game that replaces numbers with **9 unique color blocks**.
+A cyberpunk arcade Sudoku puzzle game that replaces digits with 9 unique Arne16 color blocks.
 
 ## Overview
 
-Ikonoku is a logic puzzle where you fill a 9×9 grid with color blocks. Each row, column, and 3×3 section must contain every unique color block exactly once — no math required, just pure logic.
+Ikonoku reimagines classic 9×9 Sudoku as a pure visual logic puzzle. Fill every row, column, and 3×3 region so each contains all 9 distinct color blocks exactly once—no numbers or math required. Puzzles are generated with guaranteed unique solutions across Easy, Medium, and Hard difficulties.
 
-## How to Play
+The game renders on a full-viewport, HiDPI-aware HTML5 Canvas that adapts automatically between landscape (side-by-side board and 3×3 color palette) and portrait layouts (5+4 or single-row color palette). All sound effects are synthesized locally with the Web Audio API and require zero external assets or libraries.
 
-1. **Open** `index.html` in any modern browser (or serve locally with `python3 server.py`)
-2. **Title Screen** — Press a key, click, or tap to begin
-3. **Choose Difficulty** — Easy, Medium, or Hard
-4. **Select a Color** — Tap/click one of the 9 color blocks (or use `1`–`9` / Tab + arrow keys + Enter)
-5. **Place It** — Tap/click an empty grid cell (invalid Sudoku placements flash red and highlight conflicts)
-6. **Undo / Clear** — Press and **hold** a tile you placed for **2 seconds** to clear it (initial puzzle clues are locked), or press Backspace/Delete with keyboard
-7. **Complete the Grid** — Fill all empty cells to win!
+### Key Features
 
-## Controls
-
-| Action | Mouse/Touch | Keyboard |
-|---|---|---|
-| Navigate cells | Click/tap cell | Arrow keys |
-| Select color | Tap/click color block | `1`–`9`, or Tab + Arrows + Enter |
-| Place color | Tap/click empty cell | Space / Enter |
-| Clear placed tile | Hold player-filled tile for 2s | Backspace / Delete |
-| Start game | Click/tap/press any key | Any key |
-| Confirm difficulty | Click/tap difficulty card | Arrow keys + Enter |
-
-## Color Scheme
-
-Uses the **Arne16** palette exclusively:
-
-| Hex | Role |
-|---|---|
-| `#000000` | Deep black |
-| `#9D9D9D` | Mid gray |
-| `#FFFFFF` | White |
-| `#BE2633` | Crimson (Game Color 1) |
-| `#E06F8B` | Rose (Game Color 2) |
-| `#493C2B` | Brown |
-| `#A46422` | Amber (Game Color 3) |
-| `#EB8931` | Orange (Game Color 4) |
-| `#F7E26B` | Yellow (Game Color 5) |
-| `#2F484E` | Slate (Background) |
-| `#44891A` | Green (Game Color 6) |
-| `#A3CE27` | Lime (Game Color 7) |
-| `#1B2632` | Navy (Dark BG) |
-| `#005784` | Steel Blue (Game Color 8) |
-| `#31A2F2` | Sky Blue (Game Color 9) |
-| `#B2DCF0` | Ice Blue |
+- **Uniquely solvable puzzles**: Backtracking generator with an MRV uniqueness check guarantees a single valid solution for Easy, Medium, and Hard boards.
+- **Visual conflict feedback**: Invalid placements flash red and highlight every conflicting tile across the row, column, and 3×3 box; initial clues remain locked with visual and audio feedback.
+- **Flexible clearing & navigation**: Clear player-placed tiles by holding them for 2 seconds (with a radial progress ring) or pressing `Backspace` / `Delete`, and navigate seamlessly between the board and palette with mouse, touch, or keyboard.
+- **Adaptive responsive UI**: Dynamic layouts for desktop, tablet, mobile portrait, and mobile landscape, complete with top-bar `MENU` and `SFX` controls.
+- **Self-contained Web Audio SFX**: C-major pentatonic color-mapped chimes on selection and placement, unit-completion flourishes for finished rows/columns/boxes, conflict buzzes, locked-clue thuds, hold-clear progress ticks, clear sweeps, and a victory fanfare, with a persisted mute toggle.
+- **Zero external dependencies**: Pure HTML5, CSS, and vanilla JavaScript with an inline SVG favicon.
 
 ## File Structure
 
+```text
+ikonoku/
+├── index.html   # Full-viewport HTML5 shell, inline SVG favicon, and styles
+├── game.js      # Puzzle generator, layout engine, rendering, pointer/keyboard input, and Web Audio SFX
+├── .gitignore   # Git ignore rules for local tooling and test artifacts
+└── README.md    # Project documentation
 ```
-├── index.html   # Full-viewport HTML5 entry point
-├── game.js      # Dynamic layout engine, input handling, game logic, rendering
-├── server.py    # Simple local HTTP preview server
-└── README.md    # This file
-```
 
-## Technical Details
+## How to Play
 
-- **No external runtime libraries** — pure HTML5 Canvas + JavaScript
-- **Dynamic Viewport Scaling** — adapts automatically to desktop, tablet, mobile portrait (5+4 swatch grid), and mobile landscape (side-by-side board + 3×3 swatch grid) with crisp HiDPI rendering
-- **Touch & Pointer Friendly** — unified pointer controls with tap-to-select, tap-to-place, conflict highlighting, and hold-to-clear undo
-- **Three difficulty levels** affecting the number of pre-filled cells
+1. Open `index.html` in any modern web browser (or serve the directory locally via HTTP).
+2. Press an action key, click, or tap on the title screen, then choose **Easy**, **Medium**, or **Hard**.
+3. Select one of the 9 color blocks from the palette (or press `1`–`9`), then place it into an empty grid cell.
+4. Invalid placements are rejected and highlighted with their conflicting row, column, or 3×3 box tiles.
+5. Clear any tile you placed by holding it for 2 seconds or pressing **Backspace** / **Delete** (initial puzzle clues cannot be cleared).
+6. Fill all 81 cells to complete the puzzle, or use **MENU** / **Esc** to switch difficulties and **SFX** / **M** to toggle audio.
 
-## Credits
+### Controls
 
-Game design and code by Kyrolyte. Color palette: [Arne16](https://lospec.com/palette-list/arne16).
+| Action | Keyboard | Mouse / Touch |
+| --- | --- | --- |
+| Start / Play again | Action key (`Enter` / `Space`) | Click / Tap |
+| Select difficulty | `Arrow Keys` + `Enter` / `Space` | Click / Tap difficulty card |
+| Navigate grid or palette | `Arrow Keys` | Click / Tap |
+| Switch grid / palette focus | `Tab` (`Esc` exits palette) | Click / Tap |
+| Pick color | `1`–`9`, or palette arrows + `Enter` / `Space` | Click / Tap color swatch |
+| Place selected color | `Enter` or `Space` | Click / Tap empty cell |
+| Clear placed tile | `Backspace` or `Delete` | Hold player-filled tile for 2s |
+| Menu / Back | `Esc` | Top-bar `MENU` button |
+| Mute / Unmute SFX | `M` | Top-bar `SFX` button |
