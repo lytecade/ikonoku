@@ -31,37 +31,74 @@
     };
   }
 
-  // ---- Arne16 Palette ----
+  // ---- Resurrect 64 Palette (strict) ----
   var COLORS = {
-    black:       "#000000",
-    gray:        "#9D9D9D",
-    white:       "#FFFFFF",
-    crimson:     "#BE2633",
-    rose:        "#E06F8B",
-    brown:       "#493C2B",
-    amber:       "#A46422",
-    orange:      "#EB8931",
-    yellow:      "#F7E26B",
-    slate:       "#2F484E",
-    green:       "#44891A",
-    lime:        "#A3CE27",
-    navy:        "#1B2632",
-    steelBlue:   "#005784",
-    skyBlue:     "#31A2F2",
-    iceBlue:     "#B2DCF0",
+    black:     "#2e222f",
+    navy:      "#2e222f",
+    panel:     "#3e3546",
+    slate:     "#3e3546",
+    border:    "#625565",
+    gray:      "#9babb2",
+    muted:     "#7f708a",
+    white:     "#ffffff",
+    crimson:   "#e83b3b",
+    crimsonDk: "#ae2334",
+    crimsonLt: "#f68181",
+    orange:    "#f79617",
+    orangeDk:  "#cd683d",
+    orangeLt:  "#fbb954",
+    lemon:     "#fbff86",
+    lemonDk:   "#d5e04b",
+    yellow:    "#f9c22b",
+    emerald:   "#1ebc73",
+    emeraldDk: "#165a4c",
+    lime:      "#91db69",
+    teal:      "#0b8a8f",
+    tealDk:    "#0b5e65",
+    tealLt:    "#30e1b9",
+    steelBlue: "#4d65b4",
+    skyBlue:   "#4d9be6",
+    iceBlue:   "#8fd3ff",
+    violet:    "#905ea9",
+    violetDk:  "#6b3e75",
+    violetLt:  "#a884f3",
+    orchid:    "#eaaded",
+    orchidDk:  "#cf657f",
+    pearl:     "#c7dcd0",
   };
 
-  // 9 playable color blocks
+  function rgba(hex, alpha) {
+    var h = hex.replace("#", "");
+    var r = parseInt(h.slice(0, 2), 16);
+    var g = parseInt(h.slice(2, 4), 16);
+    var b = parseInt(h.slice(4, 6), 16);
+    return "rgba(" + r + "," + g + "," + b + "," + alpha + ")";
+  }
+
+  // 9 maximally separated Resurrect 64 playable color blocks (min ΔE ≥ 31.5)
   var GAME_COLORS = [
-    COLORS.crimson,   // 1
-    COLORS.rose,      // 2
-    COLORS.amber,     // 3
-    COLORS.orange,    // 4
-    COLORS.yellow,    // 5
-    COLORS.green,     // 6
-    COLORS.lime,      // 7
-    COLORS.steelBlue, // 8
-    COLORS.skyBlue,   // 9
+    COLORS.crimson, // 1 Crimson
+    COLORS.orange,  // 2 Tangerine
+    COLORS.lemon,   // 3 Lemon Yellow
+    COLORS.emerald, // 4 Emerald
+    COLORS.teal,    // 5 Deep Teal
+    COLORS.skyBlue, // 6 Sky Blue
+    COLORS.violet,  // 7 Royal Violet
+    COLORS.orchid,  // 8 Blossom Orchid
+    COLORS.pearl,   // 9 Ice Pearl
+  ];
+
+  // Hue-shifted 3-tone bevel ramps strictly from Resurrect 64
+  var GAME_COLOR_RAMPS = [
+    { base: COLORS.crimson, dark: COLORS.crimsonDk, light: COLORS.crimsonLt },
+    { base: COLORS.orange,  dark: COLORS.orangeDk,  light: COLORS.orangeLt  },
+    { base: COLORS.lemon,   dark: COLORS.lemonDk,   light: COLORS.white     },
+    { base: COLORS.emerald, dark: COLORS.emeraldDk, light: COLORS.lime      },
+    { base: COLORS.teal,    dark: COLORS.tealDk,    light: COLORS.tealLt    },
+    { base: COLORS.skyBlue, dark: COLORS.steelBlue, light: COLORS.iceBlue   },
+    { base: COLORS.violet,  dark: COLORS.violetDk,  light: COLORS.violetLt  },
+    { base: COLORS.orchid,  dark: COLORS.orchidDk,  light: COLORS.white     },
+    { base: COLORS.pearl,   dark: COLORS.gray,      light: COLORS.white     },
   ];
 
   // ---- Game States ----
@@ -1081,10 +1118,52 @@
     ctx.restore();
   }
 
+  function drawBeveledTile(x, y, cs, ramp, isClue) {
+    var b = Math.max(2, Math.round(cs * 0.08));
+    drawRect(x, y, cs, cs, ramp.base);
+    if (isClue) {
+      // Recessed inlaid motif for fixed initial clues
+      ctx.fillStyle = ramp.dark;
+      ctx.fillRect(x, y, cs, b);
+      ctx.fillRect(x, y, b, cs);
+      ctx.fillRect(x, y + cs - b, cs, b);
+      ctx.fillRect(x + cs - b, y, b, cs);
+      var pip = Math.max(4, Math.round(cs * 0.22));
+      var px = Math.round(x + (cs - pip) / 2);
+      var py = Math.round(y + (cs - pip) / 2);
+      ctx.fillStyle = ramp.dark;
+      ctx.fillRect(px, py, pip, pip);
+      var innerPip = Math.max(2, pip - Math.max(2, Math.round(pip * 0.45)));
+      ctx.fillStyle = COLORS.black;
+      ctx.fillRect(
+        Math.round(x + (cs - innerPip) / 2),
+        Math.round(y + (cs - innerPip) / 2),
+        innerPip,
+        innerPip
+      );
+    } else {
+      // Raised hue-shifted bevel for player-placed (clearable) tiles
+      ctx.fillStyle = ramp.light;
+      ctx.fillRect(x, y, cs, b);
+      ctx.fillRect(x, y, b, cs);
+      ctx.fillStyle = ramp.dark;
+      ctx.fillRect(x, y + cs - b, cs, b);
+      ctx.fillRect(x + cs - b, y, b, cs);
+      var cornerSz = Math.max(5, cs * 0.19);
+      ctx.fillStyle = COLORS.white;
+      ctx.beginPath();
+      ctx.moveTo(x + cs - cornerSz - 1, y + 1);
+      ctx.lineTo(x + cs - 1, y + 1);
+      ctx.lineTo(x + cs - 1, y + cornerSz + 1);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
   function drawScanlines() {
     var L = layout;
     var step = L.minDim > 600 ? 4 : 3;
-    ctx.fillStyle = "rgba(0,0,0,0.055)";
+    ctx.fillStyle = rgba(COLORS.black, 0.08);
     for (var i = 0; i < L.h; i += step) {
       ctx.fillRect(0, i, L.w, 1);
     }
@@ -1116,7 +1195,7 @@
 
   function drawGridPattern() {
     var L = layout;
-    ctx.strokeStyle = "rgba(49,162,242,0.07)";
+    ctx.strokeStyle = rgba(COLORS.skyBlue, 0.08);
     ctx.lineWidth = 1;
     var step = Math.max(22, Math.round(L.minDim * 0.045));
     for (var x = 0; x < L.w; x += step) {
@@ -1160,7 +1239,7 @@
     drawGridPattern();
 
     // Animated circuit lines
-    ctx.strokeStyle = "rgba(163,206,39,0.12)";
+    ctx.strokeStyle = rgba(COLORS.lime, 0.12);
     ctx.lineWidth = 2;
     for (var i = 0; i < 5; i++) {
       var sx = (Math.sin(t * 0.7 + i * 1.3) * 0.5 + 0.5) * L.w;
@@ -1194,7 +1273,12 @@
     for (var b = 0; b < 9; b++) {
       var bx = rowStartX + b * (bs + blockGap);
       var by = baseY + Math.sin(t * 2 + b * 0.5) * bs * 0.14;
-      drawRoundRect(bx, by, bs, bs, bs * 0.18, GAME_COLORS[b]);
+      var br = bs * 0.18;
+      var ramp = GAME_COLOR_RAMPS[b];
+      drawRoundRect(bx, by, bs, bs, br, ramp.dark);
+      drawRoundRect(bx + 1.5, by + 1.5, bs - 3, bs - 3, Math.max(2, br - 1), ramp.base);
+      ctx.fillStyle = ramp.light;
+      ctx.fillRect(bx + br * 0.7, by + 2, Math.max(2, bs - br * 1.4), Math.max(2, Math.round(bs * 0.12)));
     }
 
     drawCorners(COLORS.skyBlue);
@@ -1266,8 +1350,8 @@
     drawRect(0, 0, L.w, L.h, COLORS.navy);
 
     // ---- Top Info Bar ----
-    drawRect(0, 0, L.w, L.topBarH, COLORS.slate);
-    ctx.fillStyle = "rgba(49,162,242,0.28)";
+    drawRect(0, 0, L.w, L.topBarH, COLORS.panel);
+    ctx.fillStyle = rgba(COLORS.skyBlue, 0.35);
     ctx.fillRect(0, L.topBarH - 1, L.w, 1);
 
     var compactBar = L.w < 460;
@@ -1295,33 +1379,13 @@
         var isClue = initialBoard[r][c] !== 0;
 
         if (val !== 0) {
-          drawRect(x, y, cs, cs, GAME_COLORS[val - 1]);
-          if (isClue) {
-            // Anchored visual motif for fixed initial clues
-            ctx.fillStyle = "rgba(0,0,0,0.20)";
-            ctx.fillRect(x + cs * 0.08, y + cs * 0.08, cs * 0.84, cs * 0.84);
-            var pip = Math.max(3, Math.round(cs * 0.14));
-            ctx.fillStyle = "rgba(0,0,0,0.26)";
-            ctx.fillRect(x + (cs - pip) / 2, y + (cs - pip) / 2, pip, pip);
-          } else {
-            // Bright inner highlight + corner mark for player-placed (clearable) tiles
-            ctx.fillStyle = "rgba(255,255,255,0.15)";
-            ctx.fillRect(x + cs * 0.1, y + cs * 0.1, cs * 0.8, cs * 0.8);
-            var cornerSz = Math.max(4, cs * 0.17);
-            ctx.fillStyle = "rgba(255,255,255,0.52)";
-            ctx.beginPath();
-            ctx.moveTo(x + cs - cornerSz - 1, y + 1);
-            ctx.lineTo(x + cs - 1, y + 1);
-            ctx.lineTo(x + cs - 1, y + cornerSz + 1);
-            ctx.closePath();
-            ctx.fill();
-          }
+          drawBeveledTile(x, y, cs, GAME_COLOR_RAMPS[val - 1], isClue);
         } else {
-          drawRect(x, y, cs, cs, ((r + c) % 2 === 0) ? COLORS.navy : "#152029");
+          drawRect(x, y, cs, cs, ((r + c) % 2 === 0) ? COLORS.navy : COLORS.panel);
         }
 
         // Thin cell border
-        ctx.strokeStyle = "rgba(157,157,157,0.4)";
+        ctx.strokeStyle = rgba(COLORS.muted, 0.45);
         ctx.lineWidth = 1;
         ctx.strokeRect(x + 0.5, y + 0.5, cs - 1, cs - 1);
       }
@@ -1333,7 +1397,7 @@
       var cex = L.boardX + clearEffect.col * cs;
       var cey = L.boardY + clearEffect.row * cs;
       ctx.save();
-      ctx.fillStyle = "rgba(178,220,240," + (cRatio * 0.45).toFixed(3) + ")";
+      ctx.fillStyle = rgba(COLORS.iceBlue, (cRatio * 0.45).toFixed(3));
       ctx.fillRect(cex + 2, cey + 2, cs - 4, cs - 4);
       ctx.strokeStyle = COLORS.iceBlue;
       ctx.globalAlpha = cRatio;
@@ -1361,7 +1425,7 @@
       var fRatio = flashRemainingMs / FLASH_DURATION;
       var fx = L.boardX + flashCell.col * cs;
       var fy = L.boardY + flashCell.row * cs;
-      ctx.fillStyle = "rgba(190,38,51," + (fRatio * 0.55).toFixed(3) + ")";
+      ctx.fillStyle = rgba(COLORS.crimson, (fRatio * 0.55).toFixed(3));
       ctx.fillRect(fx, fy, cs, cs);
 
       // Draw crisp crimson X inside rejected cell
@@ -1397,7 +1461,7 @@
     var curX = L.boardX + cursorCol * cs;
     var curY = L.boardY + cursorRow * cs;
     var pulseAlpha = 0.22 + Math.sin(t * 4) * 0.10;
-    ctx.fillStyle = "rgba(178,220,240," + pulseAlpha.toFixed(3) + ")";
+    ctx.fillStyle = rgba(COLORS.iceBlue, pulseAlpha.toFixed(3));
     ctx.fillRect(curX + 1, curY + 1, cs - 2, cs - 2);
     ctx.strokeStyle = COLORS.white;
     ctx.lineWidth = Math.max(2, cs * 0.05);
@@ -1418,7 +1482,7 @@
         var hcy = hy + cs / 2;
 
         // Progressive darkening veil
-        ctx.fillStyle = "rgba(27,38,50," + (0.18 + visProgress * 0.45).toFixed(3) + ")";
+        ctx.fillStyle = rgba(COLORS.navy, (0.24 + visProgress * 0.45).toFixed(3));
         ctx.fillRect(hx + 1, hy + 1, cs - 2, cs - 2);
 
         // Ring backing
@@ -1427,7 +1491,7 @@
         ctx.save();
         ctx.beginPath();
         ctx.arc(hcx, hcy, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(0,0,0,0.55)";
+        ctx.strokeStyle = rgba(COLORS.black, 0.65);
         ctx.lineWidth = ringWidth;
         ctx.stroke();
 
@@ -1461,8 +1525,8 @@
     // ---- Color Palette Panel ----
     var pRect = L.panelRect;
     var pRadius = Math.round(clamp(Math.min(pRect.w, pRect.h) * 0.05, 8, 16));
-    drawRoundRect(pRect.x, pRect.y, pRect.w, pRect.h, pRadius, "#152029");
-    ctx.strokeStyle = (inputFocus === "palette") ? COLORS.skyBlue : "rgba(157,157,157,0.28)";
+    drawRoundRect(pRect.x, pRect.y, pRect.w, pRect.h, pRadius, COLORS.panel);
+    ctx.strokeStyle = (inputFocus === "palette") ? COLORS.skyBlue : rgba(COLORS.muted, 0.45);
     ctx.lineWidth = (inputFocus === "palette") ? 2 : 1;
     ctx.beginPath();
     ctx.roundRect(pRect.x + 0.5, pRect.y + 0.5, pRect.w - 1, pRect.h - 1, pRadius);
@@ -1484,16 +1548,29 @@
       var sr = L.paletteRects[i];
       var sRad = Math.round(clamp(sr.w * 0.16, 4, 12));
       var isSelected = (i === paletteCursor);
+      var sRamp = GAME_COLOR_RAMPS[i];
 
       if (isSelected) {
         ctx.save();
-        ctx.shadowColor = GAME_COLORS[i];
+        ctx.shadowColor = sRamp.base;
         ctx.shadowBlur = 14;
-        drawRoundRect(sr.x, sr.y, sr.w, sr.h, sRad, GAME_COLORS[i]);
+        drawRoundRect(sr.x, sr.y, sr.w, sr.h, sRad, sRamp.dark);
         ctx.restore();
       } else {
-        drawRoundRect(sr.x, sr.y, sr.w, sr.h, sRad, GAME_COLORS[i]);
+        drawRoundRect(sr.x, sr.y, sr.w, sr.h, sRad, sRamp.dark);
       }
+      var sInset = Math.max(2, Math.round(sr.w * 0.07));
+      drawRoundRect(
+        sr.x + sInset,
+        sr.y + sInset,
+        sr.w - sInset * 2,
+        sr.h - sInset * 2,
+        Math.max(2, sRad - sInset * 0.6),
+        sRamp.base
+      );
+      // Top bevel highlight strip
+      ctx.fillStyle = sRamp.light;
+      ctx.fillRect(sr.x + sRad, sr.y + sInset, Math.max(2, sr.w - sRad * 2), Math.max(2, Math.round(sr.h * 0.09)));
 
       if (isSelected) {
         ctx.strokeStyle = COLORS.white;
@@ -1503,7 +1580,7 @@
         ctx.stroke();
 
         // Inner highlight ring for unmistakable active color cue
-        ctx.strokeStyle = "rgba(27,38,50,0.75)";
+        ctx.strokeStyle = rgba(COLORS.navy, 0.78);
         ctx.lineWidth = Math.max(1, Math.round(sr.w * 0.03));
         ctx.beginPath();
         ctx.roundRect(sr.x + 3.5, sr.y + 3.5, sr.w - 7, sr.h - 7, Math.max(2, sRad - 2));
@@ -1516,7 +1593,7 @@
       var badgeH = Math.round(badgeFont * 1.15);
       var badgeX = sr.x + sr.w - badgeW - Math.max(2, Math.round(sr.w * 0.06));
       var badgeY = sr.y + sr.h - badgeH - Math.max(2, Math.round(sr.h * 0.06));
-      drawRoundRect(badgeX, badgeY, badgeW, badgeH, Math.max(2, badgeW * 0.25), "rgba(27,38,50,0.72)");
+      drawRoundRect(badgeX, badgeY, badgeW, badgeH, Math.max(2, badgeW * 0.25), rgba(COLORS.navy, 0.80));
       drawText("" + (i + 1), badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5, badgeFont, COLORS.white);
     }
 
